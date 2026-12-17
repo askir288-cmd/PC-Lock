@@ -1,16 +1,28 @@
+import ctypes
 import os
 import shutil
 import subprocess
 import tkinter as tk
 
 SECRET_CODE = "7391"                  # Основной цифровой код
-EMERGENCY_CODE = "0000"               # Аварийный цифровой код на случай проблем
-EMERGENCY_FILE = r"C:\UNLOCK_ME.txt"  # Если этот файл существует, блокировка не запускается
-AUTO_UNLOCK_SECONDS = 45              # Автоснятие через 45 сек (на время тестов)
+EMERGENCY_CODE = "0000"               # Аварийный цифровой код
 
-# "LOCKDOWN"  - полный замок до ввода кода (или таймера/файла)
-# "WORK_SAFE" - кнопки браузера и Word + компактная плашка при запуске работы
+# "LOCKDOWN"  - полный замок до ввода кода
+# "WORK_SAFE" - разрешены только браузер и Word / текстовые редакторы + ввод кода
 MODE = "WORK_SAFE"
+
+# Имена процессов (в нижнем регистре, без .exe), которые разрешено запускать и держать открытыми
+ALLOWED_PROCESSES = {
+    "chrome",
+    "msedge",
+    "firefox",
+    "opera",
+    "brave",
+    "winword",
+    "soffice.bin",
+    "swriter",
+    "notepad",
+}
 
 
 def find_browser():
@@ -38,16 +50,53 @@ def find_word():
     for path in candidates:
         if os.path.exists(path):
             return path
-    return shutil.which("winword") or shutil.which("soffice")
+    return shutil.which("winword") or shutil.which("soffice") or shutil.which("notepad")
+
+
+def get_foreground_process_name():
+    """Возвращает имя .exe активного окна в Windows (или None)."""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+
+        pid = ctypes.c_ulong(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == 0:
+            return None
+
+        # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h_proc = kernel32.OpenProcess(0x1000, False, pid.value)
+        if not h_proc:
+            return None
+
+        try:
+            buf_len = ctypes.c_ulong(260)
+            buf = ctypes.create_unicode_buffer(260)
+            if kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_len)):
+                exe_name = os.path.basename(buf.value).lower()
+                return exe_name[:-4] if exe_name.endswith(".exe") else exe_name
+        finally:
+            kernel32.CloseHandle(h_proc)
+    except Exception:
+        return None
+    return None
+
+
+def close_window_gracefully(hwnd):
+    if hwnd:
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
 
 
 class ScreenLockApp:
     def __init__(self, root):
         self.root = root
         self.root.title("PC Lock")
+        self.my_pid = os.getpid()
 
         self.compact_bar = False
-        self.remaining = AUTO_UNLOCK_SECONDS
 
         self.root.attributes("-topmost", True)
         self.root.overrideredirect(True)
@@ -57,7 +106,6 @@ class ScreenLockApp:
         self.root.bind("<Alt-F4>", self.disable_event)
         self.root.bind("<Escape>", self.disable_event)
 
-        # Разрешаем в поле кода только цифры
         vcmd = (self.root.register(self.only_digits), "%P")
 
         # --- Полноэкранный контейнер ---
@@ -66,8 +114,8 @@ class ScreenLockApp:
 
         self.title_label = tk.Label(
             self.full_frame,
-            text="ДОСТУП ЗАБЛОКИРОВАН" if MODE == "LOCKDOWN" else "РЕЖИМ РАБОТЫ: БРАУЗЕР И ТЕКСТЫ",
-            font=("Consolas", 28, "bold"),
+            text="ДОСТУП ЗАБЛОКИРОВАН" if MODE == "LOCKDOWN" else "РАЗРЕШЕНЫ ТОЛЬКО БРАУЗЕР И WORD",
+            font=("Consolas", 26, "bold"),
             fg="#ff4444" if MODE == "LOCKDOWN" else "#4da6ff",
             bg="#121212"
         )
@@ -75,8 +123,8 @@ class ScreenLockApp:
 
         self.sub_label = tk.Label(
             self.full_frame,
-            text="Введите цифровой код:" if MODE == "LOCKDOWN" else "Доступен запуск браузера и Word либо ввод кода:",
-            font=("Consolas", 15),
+            text="Введите цифровой код:" if MODE == "LOCKDOWN" else "Другие окна и программы закрываются автоматически. Введите код для полного доступа:",
+            font=("Consolas", 13),
             fg="#cccccc",
             bg="#121212"
         )
@@ -149,15 +197,6 @@ class ScreenLockApp:
         )
         self.status_label.pack(pady=5)
 
-        self.timer_label = tk.Label(
-            self.full_frame,
-            text=f"Автоснятие через: {self.remaining} сек",
-            font=("Consolas", 12),
-            fg="#888888",
-            bg="#121212"
-        )
-        self.timer_label.pack(pady=8)
-
         # --- Компактная верхняя плашка при работе в браузере / Word ---
         self.bar_frame = tk.Frame(root, bg="#181818", highlightbackground="#333333", highlightthickness=1)
 
@@ -222,7 +261,7 @@ class ScreenLockApp:
 
         tk.Button(
             self.bar_frame,
-            text="На весь экран",
+            text="Заблокировать",
             font=("Consolas", 10),
             bg="#333333",
             fg="#ffffff",
@@ -230,20 +269,10 @@ class ScreenLockApp:
             padx=10,
             pady=4,
             command=self.expand_to_fullscreen
-        ).pack(side="left", padx=4)
-
-        self.bar_timer = tk.Label(
-            self.bar_frame,
-            text=f"{self.remaining}с",
-            font=("Consolas", 10),
-            fg="#888888",
-            bg="#181818"
-        )
-        self.bar_timer.pack(side="left", padx=(8, 12))
+        ).pack(side="left", padx=(4, 12))
 
         self.expand_to_fullscreen()
-        self.keep_focus()
-        self.tick_timer()
+        self.enforce_policy()
 
     def only_digits(self, value):
         return value == "" or value.isdigit()
@@ -261,7 +290,7 @@ class ScreenLockApp:
         self.full_frame.place_forget()
         self.root.attributes("-fullscreen", False)
         screen_w = self.root.winfo_screenwidth()
-        bar_w = min(680, screen_w - 40)
+        bar_w = min(700, screen_w - 40)
         x = (screen_w - bar_w) // 2
         self.root.geometry(f"{bar_w}x46+{x}+8")
         self.root.attributes("-topmost", True)
@@ -271,7 +300,8 @@ class ScreenLockApp:
         if exe_path:
             try:
                 subprocess.Popen([exe_path])
-                self.switch_to_top_bar()
+                if MODE == "WORK_SAFE":
+                    self.switch_to_top_bar()
             except Exception as exc:
                 self.expand_to_fullscreen()
                 self.status_label.config(text=f"Не удалось запустить {label}: {exc}")
@@ -288,21 +318,34 @@ class ScreenLockApp:
     def disable_event(self, event=None):
         return "break"
 
-    def keep_focus(self):
+    def enforce_policy(self):
         self.root.lift()
         self.root.attributes("-topmost", True)
-        if not self.compact_bar:
-            self.entry.focus_force()
-        self.root.after(300, self.keep_focus)
 
-    def tick_timer(self):
-        if self.remaining <= 0:
-            self.root.destroy()
-            return
-        self.timer_label.config(text=f"Автоснятие через: {self.remaining} сек")
-        self.bar_timer.config(text=f"{self.remaining}с")
-        self.remaining -= 1
-        self.root.after(1000, self.tick_timer)
+        if MODE == "LOCKDOWN":
+            if not self.compact_bar:
+                self.entry.focus_force()
+        elif MODE == "WORK_SAFE":
+            # Проверяем активное окно: разрешены только сам PC Lock и процессы из ALLOWED_PROCESSES
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetForegroundWindow()
+            pid = ctypes.c_ulong(0)
+            if hwnd:
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+
+            proc_name = get_foreground_process_name()
+            is_self = (pid.value == self.my_pid)
+            is_allowed = (proc_name in ALLOWED_PROCESSES)
+
+            if hwnd and not is_self and not is_allowed:
+                close_window_gracefully(hwnd)
+                self.expand_to_fullscreen()
+                self.status_label.config(text=f"Запрещено: {proc_name or 'окно'} закрыто.")
+
+            if not self.compact_bar:
+                self.entry.focus_force()
+
+        self.root.after(400, self.enforce_policy)
 
     def check_code(self, event=None):
         typed = (self.bar_entry.get() if self.compact_bar else self.entry.get()).strip()
@@ -316,9 +359,6 @@ class ScreenLockApp:
 
 
 if __name__ == "__main__":
-    if os.path.exists(EMERGENCY_FILE):
-        raise SystemExit(0)
-
     root = tk.Tk()
     app = ScreenLockApp(root)
     root.mainloop()
