@@ -1,0 +1,33 @@
+name: Build PC Lock EXE
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "pc_lock.py"
+      - ".github/workflows/build-lock.yml"
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyInstaller
+        run: pip install pyinstaller
+
+      - name: Build pc_lock.exe
+        run: pyinstaller --noconsole --onefile pc_lock.py
+
+      - name: Upload EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pc-lock-exe
+          path: dist/pc_lock.exe
