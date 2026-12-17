@@ -2,6 +2,7 @@ import ctypes
 import os
 import shutil
 import subprocess
+import sys
 import tkinter as tk
 
 SECRET_CODE = "7391"                  # Основной цифровой код
@@ -54,7 +55,6 @@ def find_word():
 
 
 def get_foreground_process_name():
-    """Возвращает имя .exe активного окна в Windows (или None)."""
     try:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32
@@ -67,7 +67,6 @@ def get_foreground_process_name():
         if pid.value == 0:
             return None
 
-        # PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
         h_proc = kernel32.OpenProcess(0x1000, False, pid.value)
         if not h_proc:
             return None
@@ -87,7 +86,7 @@ def get_foreground_process_name():
 
 def close_window_gracefully(hwnd):
     if hwnd:
-        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+        ctypes.windll.user32.PostMessageW(hwnd, 0x0010, 0, 0)
 
 
 class ScreenLockApp:
@@ -95,12 +94,12 @@ class ScreenLockApp:
         self.root = root
         self.root.title("PC Lock")
         self.my_pid = os.getpid()
-
         self.compact_bar = False
+        self.active_field = "main"  # "main" или "emergency"
 
         self.root.attributes("-topmost", True)
         self.root.overrideredirect(True)
-        self.root.configure(bg="#121212")
+        self.root.configure(bg="#0b0f17")
 
         self.root.protocol("WM_DELETE_WINDOW", self.disable_event)
         self.root.bind("<Alt-F4>", self.disable_event)
@@ -108,171 +107,309 @@ class ScreenLockApp:
 
         vcmd = (self.root.register(self.only_digits), "%P")
 
-        # --- Полноэкранный контейнер ---
-        self.full_frame = tk.Frame(root, bg="#121212")
-        self.full_frame.place(relx=0.5, rely=0.5, anchor="center")
+        # --- Красивая карточка меню в центре экрана ---
+        self.card = tk.Frame(
+            root,
+            bg="#121824",
+            highlightbackground="#263248",
+            highlightthickness=2,
+            padx=36,
+            pady=28
+        )
+        self.card.place(relx=0.5, rely=0.5, anchor="center")
+
+        badge_text = "LOCKDOWN // FULL GUARD" if MODE == "LOCKDOWN" else "WORK SAFE // BROWSER & WORD"
+        badge_color = "#ff5252" if MODE == "LOCKDOWN" else "#38bdf8"
+
+        tk.Label(
+            self.card,
+            text=badge_text,
+            font=("Consolas", 11, "bold"),
+            fg=badge_color,
+            bg="#121824"
+        ).pack()
 
         self.title_label = tk.Label(
-            self.full_frame,
-            text="ДОСТУП ЗАБЛОКИРОВАН" if MODE == "LOCKDOWN" else "РАЗРЕШЕНЫ ТОЛЬКО БРАУЗЕР И WORD",
-            font=("Consolas", 26, "bold"),
-            fg="#ff4444" if MODE == "LOCKDOWN" else "#4da6ff",
-            bg="#121212"
+            self.card,
+            text="ДОСТУП ЗАБЛОКИРОВАН" if MODE == "LOCKDOWN" else "ПАНЕЛЬ ЗАЩИТЫ ПК",
+            font=("Consolas", 24, "bold"),
+            fg="#f8fafc",
+            bg="#121824"
         )
-        self.title_label.pack(pady=12)
+        self.title_label.pack(pady=(6, 4))
 
         self.sub_label = tk.Label(
-            self.full_frame,
-            text="Введите цифровой код:" if MODE == "LOCKDOWN" else "Другие окна и программы закрываются автоматически. Введите код для полного доступа:",
-            font=("Consolas", 13),
-            fg="#cccccc",
-            bg="#121212"
+            self.card,
+            text="Введите код доступа или выберите разрешённое приложение"
+            if MODE == "WORK_SAFE"
+            else "Введите основной или аварийный цифровой код",
+            font=("Consolas", 12),
+            fg="#94a3b8",
+            bg="#121824"
         )
-        self.sub_label.pack(pady=8)
+        self.sub_label.pack(pady=(0, 14))
 
+        # Кнопки быстрого запуска в режиме WORK_SAFE
         if MODE == "WORK_SAFE":
-            work_bar = tk.Frame(self.full_frame, bg="#121212")
-            work_bar.pack(pady=10)
+            apps_row = tk.Frame(self.card, bg="#121824")
+            apps_row.pack(pady=(0, 16))
 
             tk.Button(
-                work_bar,
-                text="БРАУЗЕР",
-                font=("Consolas", 12, "bold"),
-                bg="#2b6cb0",
+                apps_row,
+                text="Открыть браузер",
+                font=("Consolas", 11, "bold"),
+                bg="#1d4ed8",
+                activebackground="#2563eb",
                 fg="#ffffff",
+                activeforeground="#ffffff",
                 relief="flat",
                 padx=18,
-                pady=10,
+                pady=9,
+                cursor="hand2",
                 command=self.launch_browser
-            ).pack(side="left", padx=8)
+            ).pack(side="left", padx=6)
 
             tk.Button(
-                work_bar,
-                text="WORD / ТЕКСТЫ",
-                font=("Consolas", 12, "bold"),
-                bg="#2f855a",
+                apps_row,
+                text="Открыть Word",
+                font=("Consolas", 11, "bold"),
+                bg="#047857",
+                activebackground="#059669",
                 fg="#ffffff",
+                activeforeground="#ffffff",
                 relief="flat",
                 padx=18,
-                pady=10,
+                pady=9,
+                cursor="hand2",
                 command=self.launch_word
-            ).pack(side="left", padx=8)
+            ).pack(side="left", padx=6)
 
-        self.entry = tk.Entry(
-            self.full_frame,
-            font=("Consolas", 26, "bold"),
+        # Блок двух полей: Основной код и Аварийный код
+        codes_row = tk.Frame(self.card, bg="#121824")
+        codes_row.pack(pady=6)
+
+        main_box = tk.Frame(
+            codes_row,
+            bg="#0b0f17",
+            highlightbackground="#1e293b",
+            highlightthickness=1,
+            padx=14,
+            pady=10
+        )
+        main_box.pack(side="left", padx=8)
+
+        tk.Label(
+            main_box,
+            text="ОСНОВНОЙ КОД",
+            font=("Consolas", 10, "bold"),
+            fg="#10b981",
+            bg="#0b0f17"
+        ).pack()
+
+        self.main_entry = tk.Entry(
+            main_box,
+            font=("Consolas", 20, "bold"),
             justify="center",
-            bg="#222222",
-            fg="#00ff88",
-            insertbackground="#00ff88",
+            bg="#161f30",
+            fg="#34d399",
+            insertbackground="#34d399",
             relief="flat",
-            width=12,
+            width=8,
             validate="key",
             validatecommand=vcmd
         )
-        self.entry.pack(pady=14, ipady=8)
-        self.entry.focus_set()
-        self.entry.bind("<Return>", self.check_code)
+        self.main_entry.pack(pady=(6, 0), ipady=5)
+        self.main_entry.bind("<Return>", self.check_main_code)
+        self.main_entry.bind("<FocusIn>", lambda e: self.set_active("main"))
 
-        self.btn = tk.Button(
-            self.full_frame,
-            text="РАЗБЛОКИРОВАТЬ",
-            font=("Consolas", 14, "bold"),
-            bg="#00ff88",
-            fg="#121212",
-            activebackground="#00cc6a",
-            relief="flat",
-            padx=25,
-            pady=10,
-            command=self.check_code
+        emerg_box = tk.Frame(
+            codes_row,
+            bg="#0b0f17",
+            highlightbackground="#1e293b",
+            highlightthickness=1,
+            padx=14,
+            pady=10
         )
-        self.btn.pack(pady=10)
+        emerg_box.pack(side="left", padx=8)
+
+        tk.Label(
+            emerg_box,
+            text="АВАРИЙНЫЙ КОД",
+            font=("Consolas", 10, "bold"),
+            fg="#f59e0b",
+            bg="#0b0f17"
+        ).pack()
+
+        self.emerg_entry = tk.Entry(
+            emerg_box,
+            font=("Consolas", 20, "bold"),
+            justify="center",
+            bg="#161f30",
+            fg="#fbbf24",
+            insertbackground="#fbbf24",
+            relief="flat",
+            width=8,
+            validate="key",
+            validatecommand=vcmd
+        )
+        self.emerg_entry.pack(pady=(6, 0), ipady=5)
+        self.emerg_entry.bind("<Return>", self.check_any_code)
+        self.emerg_entry.bind("<FocusIn>", lambda e: self.set_active("emergency"))
+
+        # Ряд кнопок действий: Разблокировать и Перезапустить прогу
+        actions_row = tk.Frame(self.card, bg="#121824")
+        actions_row.pack(pady=(16, 8))
+
+        tk.Button(
+            actions_row,
+            text="Разблокировать",
+            font=("Consolas", 12, "bold"),
+            bg="#10b981",
+            activebackground="#059669",
+            fg="#06120e",
+            activeforeground="#06120e",
+            relief="flat",
+            padx=22,
+            pady=10,
+            cursor="hand2",
+            command=self.check_any_code
+        ).pack(side="left", padx=6)
+
+        tk.Button(
+            actions_row,
+            text="Перезапустить прогу",
+            font=("Consolas", 12, "bold"),
+            bg="#334155",
+            activebackground="#475569",
+            fg="#f8fafc",
+            activeforeground="#f8fafc",
+            relief="flat",
+            padx=18,
+            pady=10,
+            cursor="hand2",
+            command=self.restart_app
+        ).pack(side="left", padx=6)
 
         self.status_label = tk.Label(
-            self.full_frame,
+            self.card,
             text="",
-            font=("Consolas", 13),
-            fg="#ff4444",
-            bg="#121212"
+            font=("Consolas", 12),
+            fg="#f87171",
+            bg="#121824"
         )
-        self.status_label.pack(pady=5)
+        self.status_label.pack(pady=(6, 0))
 
         # --- Компактная верхняя плашка при работе в браузере / Word ---
-        self.bar_frame = tk.Frame(root, bg="#181818", highlightbackground="#333333", highlightthickness=1)
+        self.bar_frame = tk.Frame(
+            root,
+            bg="#121824",
+            highlightbackground="#263248",
+            highlightthickness=1
+        )
 
         tk.Label(
             self.bar_frame,
             text="PC LOCK",
             font=("Consolas", 11, "bold"),
-            fg="#4da6ff",
-            bg="#181818"
+            fg="#38bdf8",
+            bg="#121824"
         ).pack(side="left", padx=(12, 8))
 
         tk.Button(
             self.bar_frame,
             text="Браузер",
             font=("Consolas", 10, "bold"),
-            bg="#2b6cb0",
+            bg="#1d4ed8",
             fg="#ffffff",
             relief="flat",
             padx=10,
             pady=4,
             command=self.launch_browser
-        ).pack(side="left", padx=4)
+        ).pack(side="left", padx=3)
 
         tk.Button(
             self.bar_frame,
             text="Word",
             font=("Consolas", 10, "bold"),
-            bg="#2f855a",
+            bg="#047857",
             fg="#ffffff",
             relief="flat",
             padx=10,
             pady=4,
             command=self.launch_word
-        ).pack(side="left", padx=4)
+        ).pack(side="left", padx=3)
 
-        self.bar_entry = tk.Entry(
+        self.bar_main_entry = tk.Entry(
             self.bar_frame,
-            font=("Consolas", 12, "bold"),
+            font=("Consolas", 11, "bold"),
             justify="center",
-            bg="#262626",
-            fg="#00ff88",
-            insertbackground="#00ff88",
+            bg="#161f30",
+            fg="#34d399",
+            insertbackground="#34d399",
             relief="flat",
-            width=8,
+            width=6,
             validate="key",
             validatecommand=vcmd
         )
-        self.bar_entry.pack(side="left", padx=(10, 6), ipady=2)
-        self.bar_entry.bind("<Return>", self.check_code)
+        self.bar_main_entry.pack(side="left", padx=(8, 3), ipady=2)
+        self.bar_main_entry.bind("<Return>", self.check_any_code)
+
+        self.bar_emerg_entry = tk.Entry(
+            self.bar_frame,
+            font=("Consolas", 11, "bold"),
+            justify="center",
+            bg="#161f30",
+            fg="#fbbf24",
+            insertbackground="#fbbf24",
+            relief="flat",
+            width=6,
+            validate="key",
+            validatecommand=vcmd
+        )
+        self.bar_emerg_entry.pack(side="left", padx=3, ipady=2)
+        self.bar_emerg_entry.bind("<Return>", self.check_any_code)
 
         tk.Button(
             self.bar_frame,
             text="Код",
             font=("Consolas", 10, "bold"),
-            bg="#00ff88",
-            fg="#121212",
+            bg="#10b981",
+            fg="#06120e",
             relief="flat",
             padx=10,
             pady=4,
-            command=self.check_code
-        ).pack(side="left", padx=4)
+            command=self.check_any_code
+        ).pack(side="left", padx=3)
 
         tk.Button(
             self.bar_frame,
-            text="Заблокировать",
-            font=("Consolas", 10),
-            bg="#333333",
+            text="Рестарт",
+            font=("Consolas", 10, "bold"),
+            bg="#334155",
             fg="#ffffff",
             relief="flat",
             padx=10,
             pady=4,
+            command=self.restart_app
+        ).pack(side="left", padx=3)
+
+        tk.Button(
+            self.bar_frame,
+            text="Меню",
+            font=("Consolas", 10),
+            bg="#1e293b",
+            fg="#e2e8f0",
+            relief="flat",
+            padx=10,
+            pady=4,
             command=self.expand_to_fullscreen
-        ).pack(side="left", padx=(4, 12))
+        ).pack(side="left", padx=(3, 12))
 
         self.expand_to_fullscreen()
         self.enforce_policy()
+
+    def set_active(self, field_name):
+        self.active_field = field_name
 
     def only_digits(self, value):
         return value == "" or value.isdigit()
@@ -282,15 +419,16 @@ class ScreenLockApp:
         self.bar_frame.pack_forget()
         self.root.attributes("-fullscreen", True)
         self.root.attributes("-topmost", True)
-        self.full_frame.place(relx=0.5, rely=0.5, anchor="center")
-        self.entry.focus_set()
+        self.card.place(relx=0.5, rely=0.5, anchor="center")
+        self.active_field = "main"
+        self.main_entry.focus_set()
 
     def switch_to_top_bar(self):
         self.compact_bar = True
-        self.full_frame.place_forget()
+        self.card.place_forget()
         self.root.attributes("-fullscreen", False)
         screen_w = self.root.winfo_screenwidth()
-        bar_w = min(700, screen_w - 40)
+        bar_w = min(780, screen_w - 40)
         x = (screen_w - bar_w) // 2
         self.root.geometry(f"{bar_w}x46+{x}+8")
         self.root.attributes("-topmost", True)
@@ -318,15 +456,22 @@ class ScreenLockApp:
     def disable_event(self, event=None):
         return "break"
 
+    def restart_app(self):
+        try:
+            if getattr(sys, "frozen", False):
+                subprocess.Popen([sys.executable])
+            else:
+                subprocess.Popen([sys.executable, os.path.abspath(__file__)])
+            self.root.destroy()
+        except Exception as exc:
+            self.expand_to_fullscreen()
+            self.status_label.config(text=f"Ошибка перезапуска: {exc}")
+
     def enforce_policy(self):
         self.root.lift()
         self.root.attributes("-topmost", True)
 
-        if MODE == "LOCKDOWN":
-            if not self.compact_bar:
-                self.entry.focus_force()
-        elif MODE == "WORK_SAFE":
-            # Проверяем активное окно: разрешены только сам PC Lock и процессы из ALLOWED_PROCESSES
+        if MODE == "WORK_SAFE":
             user32 = ctypes.windll.user32
             hwnd = user32.GetForegroundWindow()
             pid = ctypes.c_ulong(0)
@@ -342,20 +487,33 @@ class ScreenLockApp:
                 self.expand_to_fullscreen()
                 self.status_label.config(text=f"Запрещено: {proc_name or 'окно'} закрыто.")
 
-            if not self.compact_bar:
-                self.entry.focus_force()
+        if not self.compact_bar:
+            target = self.emerg_entry if self.active_field == "emergency" else self.main_entry
+            if self.root.focus_get() not in (self.main_entry, self.emerg_entry):
+                target.focus_force()
 
         self.root.after(400, self.enforce_policy)
 
-    def check_code(self, event=None):
-        typed = (self.bar_entry.get() if self.compact_bar else self.entry.get()).strip()
-        if typed == SECRET_CODE or typed == EMERGENCY_CODE:
+    def check_main_code(self, event=None):
+        self.check_any_code()
+
+    def check_any_code(self, event=None):
+        if self.compact_bar:
+            main_val = self.bar_main_entry.get().strip()
+            emerg_val = self.bar_emerg_entry.get().strip()
+        else:
+            main_val = self.main_entry.get().strip()
+            emerg_val = self.emerg_entry.get().strip()
+
+        if main_val == SECRET_CODE or emerg_val == EMERGENCY_CODE:
             self.root.destroy()
         else:
             self.expand_to_fullscreen()
-            self.status_label.config(text="Неверный код! Попробуйте снова.")
-            self.entry.delete(0, tk.END)
-            self.bar_entry.delete(0, tk.END)
+            self.status_label.config(text="Неверный код! Проверьте основной или аварийный код.")
+            self.main_entry.delete(0, tk.END)
+            self.emerg_entry.delete(0, tk.END)
+            self.bar_main_entry.delete(0, tk.END)
+            self.bar_emerg_entry.delete(0, tk.END)
 
 
 if __name__ == "__main__":
